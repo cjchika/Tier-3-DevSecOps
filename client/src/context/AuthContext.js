@@ -1,4 +1,4 @@
-import React, { createContext, useState } from 'react';
+import React, { createContext, useState, useCallback } from 'react';
 import axios from '../axios';
 
 export const AuthContext = createContext();
@@ -20,11 +20,11 @@ export const AuthProvider = ({ children }) => {
     await axios.post('/api/auth/register', { name, email, password });
   };
 
-  const logout = () => {
+const logout = useCallback(() => {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     setUser(null);
-  };
+}, []);
 
   return (
     <AuthContext.Provider value={{ user, login, register, logout }}>
