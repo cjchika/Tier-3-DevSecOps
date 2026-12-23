@@ -12,14 +12,6 @@ function UserDashboard() {
   const { user, logout } = useContext(AuthContext);
   const navigate = useNavigate();
 
-  useEffect(() => {
-    if (!user) {
-      navigate('/login');
-    } else {
-      fetchUsers();
-    }
-  }, [user, navigate]);
-
   const fetchUsers = () => {
     axios
       .get('/api/users')
@@ -29,6 +21,14 @@ function UserDashboard() {
         if (err.response?.status === 401) logout();
       });
   };
+
+    useEffect(() => {
+    if (!user) {
+      navigate('/login');
+    } else {
+      fetchUsers();
+    }
+  }, [user, navigate, fetchUsers]);
 
   const handleCreate = (userData) => {
     axios
