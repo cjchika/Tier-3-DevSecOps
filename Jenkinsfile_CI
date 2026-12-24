@@ -1,62 +1,79 @@
 pipeline {
     agent any
-    
+
     tools {
-        nodejs 'nodejs23'
+        nodejs 'nodejs26'
+    }
+    
+    environment {
+	    SCANNER_HOME = tool 'sonar-scanner'
     }
 
-    environment {
-        SCANNER_HOME = tool 'sonar-scanner'
-    }
     stages {
+        stage('Check Node') {
+            steps {
+                sh 'node -v && npm -v'
+            }
+        } 
         stage('Git Checkout') {
             steps {
-                git branch: 'dev', url: 'https://github.com/jaiswaladi246/3-Tier-DevSecOps-Mega-Project.git'
+                git branch: 'dev', url: 'https://github.com/cjchika/Tier-3-DevSecOps.git'
             }
         }
-        
-        stage('Frontend Compilation') {
+
+        stage('Frontend Build') {
             steps {
                 dir('client') {
-                    sh 'find . -name "*.js" -exec node --check {} +'
+                    sh 'npm ci'
+                    sh 'npm run build'
                 }
             }
         }
-        
-        stage('Backend Compilation') {
+
+        stage('Backend Build') {
             steps {
                 dir('api') {
-                    sh 'find . -name "*.js" -exec node --check {} +'
+                    // checks one file per node run
+                    sh 'find . -name "*.js" -not -path "*/node_modules/*" -print0 | xargs -0 -n1 node --check'
                 }
             }
         }
-        
+
         stage('GitLeaks Scan') {
             steps {
-                sh 'gitleaks detect --source ./client --exit-code 1'
-                sh 'gitleaks detect --source ./api --exit-code 1'
+                sh 'gitleaks detect --source ./client --no-git --redact --exit-code 1'
+                sh 'gitleaks detect --source ./api --no-git --redact --exit-code 1'
             }
         }
         
         stage('SonarQube Analysis') {
             steps {
-                withSonarQubeEnv('sonar') {
-                    sh ''' $SCANNER_HOME/bin/sonar-scanner -Dsonar.projectName=NodeJS-Project \
-                            -Dsonar.projectKey=NodeJS-Project '''
-                }
+               withSonarQubeEnv('sonar'){
+                   sh ''' $SCANNER_HOME/bin/sonar-scanner -Dsonar.projectName=NodeJS-Project \
+                        -Dsonar.projectKey=NodeJS-Project '''
+               }
             }
         }
+        
         stage('Quality Gate Check') {
             steps {
-                timeout(time: 1, unit: 'HOURS') {
-                    waitForQualityGate abortPipeline: false, credentialsId: 'sonar-token'
+               timeout(time: 10, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: false, credentialsId: 'sonar-scanner'
                 }
             }
         }
-        stage('Trivy FS Scan') {
-            steps {
-                sh 'trivy fs --format table -o fs-report.html .'
+        
+           stage('Trivy FS Scan') {
+                steps {
+                    timeout(time: 10, unit: 'MINUTES') {
+                        sh 'trivy fs --scanners vuln --skip-dirs "**/node_modules" --format table -o fs-report.txt .'
+                    }
+                }
+           }
+        }
+             post {
+            always {
+                archiveArtifacts artifacts: 'fs-report.txt', allowEmptyArchive: true
             }
         }
-    }
 }
