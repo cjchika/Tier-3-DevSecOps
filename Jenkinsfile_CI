@@ -66,14 +66,51 @@ pipeline {
            stage('Trivy FS Scan') {
                 steps {
                     timeout(time: 10, unit: 'MINUTES') {
-                        sh 'trivy fs --scanners vuln --skip-dirs "**/node_modules" --format table -o fs-report.txt .'
+                        sh 'trivy fs --scanners vuln --skip-dirs "**/node_modules" --format table -o fs-report.html .'
                     }
                 }
            }
+           
+           stage('Build-Tag and Push Backend Docker Image') {
+                steps {
+                    script{
+                        // This step should not normally be used in your script. Consult the inline help for details.
+                        withDockerRegistry(credentialsId: 'docker-cred') {
+                            dir('api') {
+                                sh 'docker build -t cjchika/backend-tier:latest .'
+                                sh 'trivy image --format table -o backend-image-report.txt cjchika/backend-tier:latest'
+                                // sh 'trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 cjchika/backend-tier:latest'
+                                sh 'docker push cjchika/backend-tier:latest'
+                            }
+                        }
+                    }
+                }
+           }
+           
+           stage('Build-Tag and Push Frontend Docker Image') {
+                steps {
+                    script{
+                        // This step should not normally be used in your script. Consult the inline help for details.
+                        withDockerRegistry(credentialsId: 'docker-cred') {
+                            dir('client') {
+                                sh 'docker build -t cjchika/frontend-tier:latest .'
+                                sh 'trivy image --format table -o frontend-image-report.txt cjchika/frontend-tier:latest'
+                                sh 'docker push cjchika/frontend-tier:latest'
+                            }
+                        }
+                    }
+                }
+           }
+           
+           stage('Docker Deploy via Compose') {
+                steps {
+                    sh 'docker compose up -d --build'
+                }
+           }
         }
-             post {
-            always {
-                archiveArtifacts artifacts: 'fs-report.txt', allowEmptyArchive: true
-            }
+                 post {
+        always {
+            archiveArtifacts artifacts: '**/*-report.txt', allowEmptyArchive: true
         }
+    }
 }
