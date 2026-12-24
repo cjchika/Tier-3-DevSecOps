@@ -9,6 +9,3 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 EOF
-
-sudo docker restart backend-api
-sudo docker logs --tail 20 backend-api

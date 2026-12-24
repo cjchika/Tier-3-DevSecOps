@@ -12,6 +12,7 @@ Repo: <https://github.com/cjchika/Tier-3-DevSecOps> (branch `dev`)
 |---|---|---|
 | 8080 | Jenkins | My IP |
 | 9000 | SonarQube | My IP |
+| 3000 | Application (Nginx) | My IP |
 
 No SSH rule is needed when using Session Manager.
 
@@ -56,6 +57,14 @@ Open `http://<public-ip>:9000`, log in with `admin` / `admin` and change the pas
 
 > If you already have a `sonar` container, don't recreate it without backing it up. A new container won't pick up its data automatically.
 
+Let Jenkins use Docker and Compose (the `docker` group is effectively root access):
+
+```bash
+sudo apt install -y docker-compose-v2
+sudo usermod -aG docker jenkins
+sudo systemctl restart jenkins
+```
+
 ## 4. Scanning tools
 
 ### Gitleaks
@@ -86,9 +95,23 @@ sudo apt install -y trivy
 
 ## 5. Jenkins configuration
 
-**Plugins** (Manage Jenkins → Plugins): `NodeJS`, `SonarQube Scanner`, `Pipeline: Stage View` (optional).
+**Plugins** (Manage Jenkins → Plugins): `NodeJS`, `SonarQube Scanner`, `Docker Pipeline`, `Pipeline: Stage View` (optional).
 
 **Token:** in SonarQube, go to My Account → Security and generate a token. In Jenkins, add it under Manage Jenkins → Credentials as **Secret text** with ID `sonar-scanner`.
+
+**Other credentials:**
+
+| ID | Kind | Contents |
+|---|---|---|
+| `docker-cred` | Username with password | Docker Hub username and access token |
+| `app-env` | Secret file | The variables below |
+
+```dotenv
+MYSQL_ROOT_PASSWORD=<strong-password>
+JWT_SECRET=<long-random-string>
+```
+
+If the MySQL volume already exists, changing `MYSQL_ROOT_PASSWORD` here won't change the database password. Run `ALTER USER` in MySQL first.
 
 **Tools** (Manage Jenkins → Tools):
 
@@ -109,7 +132,140 @@ sudo apt install -y trivy
 http://<jenkins-private-ip>:8080/sonarqube-webhook/
 ```
 
-## 6. Pipeline
+## 6. Application files
+
+### `api/Dockerfile`
+
+```dockerfile
+FROM node:26-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY . .
+USER node
+EXPOSE 5000
+CMD ["node", "app.js"]
+```
+
+### `client/Dockerfile`
+
+```dockerfile
+FROM node:26-alpine AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM nginx:alpine
+COPY default.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/build /usr/share/nginx/html
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]
+```
+
+Add a `.dockerignore` to both `api/` and `client/`:
+
+```
+node_modules
+build
+.env
+.env.*
+```
+
+### `client/default.conf`
+
+```nginx
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://backend:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+In `client/src/axios.js`, use a relative URL: `baseURL: process.env.REACT_APP_API || ''`. Leave `REACT_APP_API` empty.
+
+### `docker-compose.yml`
+
+```yaml
+services:
+  mysql:
+    image: mysql:8
+    container_name: mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: crud_app
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  backend:
+    build: ./api
+    image: cjchika/backend-tier:latest
+    container_name: backend-api
+    restart: unless-stopped
+    environment:
+      DB_HOST: mysql
+      DB_USER: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      DB_NAME: crud_app
+      JWT_SECRET: ${JWT_SECRET}
+      RESET_ADMIN_PASS: 'false' # 'true' only when you need an admin reset
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  frontend:
+    build: ./client
+    image: cjchika/frontend-tier:latest
+    container_name: frontend-react
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+volumes:
+  mysql-data:
+```
+
+### `mysql-init/init.sql`
+
+Runs only when the MySQL data volume is empty.
+
+```sql
+CREATE TABLE IF NOT EXISTS users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  email VARCHAR(255) NOT NULL UNIQUE,
+  password VARCHAR(255) NOT NULL,
+  role ENUM('admin', 'viewer') NOT NULL DEFAULT 'viewer',
+  is_active TINYINT(1) DEFAULT 1,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+## 7. Pipeline
 
 ```groovy
 pipeline {
@@ -182,17 +338,50 @@ pipeline {
                 }
             }
         }
+
+        stage('Build, Scan and Push Backend') {
+            steps {
+                withDockerRegistry(credentialsId: 'docker-cred', url: '') {
+                    dir('api') {
+                        sh 'docker build -t cjchika/backend-tier:latest .'
+                        sh 'trivy image --format table -o backend-image-report.txt cjchika/backend-tier:latest'
+                        sh 'docker push cjchika/backend-tier:latest'
+                    }
+                }
+            }
+        }
+
+        stage('Build, Scan and Push Frontend') {
+            steps {
+                withDockerRegistry(credentialsId: 'docker-cred', url: '') {
+                    dir('client') {
+                        sh 'docker build -t cjchika/frontend-tier:latest .'
+                        sh 'trivy image --format table -o frontend-image-report.txt cjchika/frontend-tier:latest'
+                        sh 'docker push cjchika/frontend-tier:latest'
+                    }
+                }
+            }
+        }
+
+        stage('Deploy with Compose') {
+            steps {
+                withCredentials([file(credentialsId: 'app-env', variable: 'ENV_FILE')]) {
+                    // --no-build deploys the images that were scanned
+                    sh 'docker compose --env-file "$ENV_FILE" up -d --no-build'
+                }
+            }
+        }
     }
 
     post {
         always {
-            archiveArtifacts artifacts: 'fs-report.txt', allowEmptyArchive: true
+            archiveArtifacts artifacts: '**/*-report.txt', allowEmptyArchive: true
         }
     }
 }
 ```
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 | Problem | Fix |
 |---|---|
@@ -201,3 +390,8 @@ pipeline {
 | Disk enlarged but `df` unchanged | `sudo growpart /dev/xvda 1 && sudo resize2fs /dev/xvda1` (check device names with `lsblk`) |
 | `SonarQube installation ... does not match` | Re-add the server with the name `sonar` |
 | Jenkins won't start | `sudo journalctl -u jenkins -n 80 --no-pager` |
+| Build waits for an executor | Check disk space and whether the node is offline |
+| Login calls `localhost:5000` | Fix `baseURL`, then rebuild the frontend image |
+| `ECONNREFUSED ...:3306` | Keep the MySQL healthcheck and `service_healthy` condition |
+| `Table 'crud_app.users' doesn't exist` | Run `init.sql` against the existing database |
+| `Permission denied` writing `mysql-init/` | `sudo chown -R jenkins:jenkins <workspace>/mysql-init` |
