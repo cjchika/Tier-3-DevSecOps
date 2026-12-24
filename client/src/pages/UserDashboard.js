@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useContext, useRef } from 'react';
+import React, { useEffect, useState, useContext, useRef, useCallback } from 'react';
 import axios from '../axios';
 import UserForm from '../components/UserForm';
 import { AuthContext } from '../context/AuthContext';
@@ -12,23 +12,23 @@ function UserDashboard() {
   const { user, logout } = useContext(AuthContext);
   const navigate = useNavigate();
 
-  useEffect(() => {
+  const fetchUsers = useCallback(() => {
+  axios
+    .get('/api/users')
+    .then(res => setUsers(res.data))
+    .catch(err => {
+      console.error('Fetch Error:', err);
+      if (err.response?.status === 401) logout();
+    });
+}, [logout]);
+
+    useEffect(() => {
     if (!user) {
       navigate('/login');
     } else {
       fetchUsers();
     }
-  }, [user, navigate]);
-
-  const fetchUsers = () => {
-    axios
-      .get('/api/users')
-      .then(res => setUsers(res.data))
-      .catch(err => {
-        console.error('Fetch Error:', err);
-        if (err.response?.status === 401) logout();
-      });
-  };
+  }, [user, navigate, fetchUsers]);
 
   const handleCreate = (userData) => {
     axios
