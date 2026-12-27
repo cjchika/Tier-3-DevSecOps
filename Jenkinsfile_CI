@@ -102,11 +102,35 @@ pipeline {
                 }
            }
            
-           stage('Docker Deploy via Compose') {
+           stage('K8s Deploy') {
                 steps {
-                    sh 'docker compose up -d --build'
+                    script{
+                       withKubeConfig(caCertificate: '', clusterName: ' tier3project-cluster', contextName: '', credentialsId: 'k8s-cred', namespace: 'dev', restrictKubeConfigAccess: false, serverUrl: 'https://0760F01BAE553B756260AF89FACAFC55.gr7.us-east-1.eks.amazonaws.com') {
+                            sh 'kubectl apply -f k8s/sc.yaml -n dev'
+                            sh 'kubectl apply -f k8s/frontend.yaml -n dev'
+                            sh 'kubectl apply -f k8s/backend.yaml -n dev'
+                            sh 'kubectl apply -f k8s/mysql.yaml -n dev'
+                            sleep 30
+                        }
+                    }
                 }
            }
+           
+           stage('Verify K8s Deployment') {
+                steps {
+                    script{
+                       withKubeConfig(caCertificate: '', clusterName: ' tier3project-cluster', contextName: '', credentialsId: 'k8s-cred', namespace: 'dev', restrictKubeConfigAccess: false, serverUrl: 'https://0760F01BAE553B756260AF89FACAFC55.gr7.us-east-1.eks.amazonaws.com') {
+                            sh 'kubectl get pods -n dev'
+                            sh 'kubectl get svc -n dev'
+                        }
+                    }
+                }
+           }
+        //   stage('Docker Deploy via Compose') {
+        //         steps {
+        //             sh 'docker compose up -d --build'
+        //         }
+        //   }
         }
                  post {
         always {
