@@ -5,7 +5,6 @@ metadata:
   labels:
     app: backend
 stringData:
-  DB_PASSWORD: Password@1
   JWT_SECRET: devopsShackSuperSecretKey
 ---
 apiVersion: v1
@@ -63,8 +62,8 @@ spec:
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: backend-secret
-                  key: DB_PASSWORD
+                  name: mysql-secret
+                  key: MYSQL_ROOT_PASSWORD
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
